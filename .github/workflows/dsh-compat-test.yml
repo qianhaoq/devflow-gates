@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/dsh-compat*.yml
+      - .github/workflows/dsh-update.yml
+      - examples/dsh-update.yml
       - scripts/dsh-compat/**
       - tests/dsh-plugin/**
 

@@ -37,6 +37,7 @@ uses: qianhaoq/devflow-gates/.github/workflows/<工作流文件>.yml@main
 | `examples/understand-gate-cancel-heal.yml` | `understand-cancel-heal` | `understand-cancel-heal / Diff Quiz Gate Refresh`（**独立**工作流 `Diff Quiz Gate Cancel Heal` 监听主门禁 completed；仅 cancelled 时触发；**禁止**写进主文件自听） |
 | `examples/auto-merge.yml` | `auto-merge` | `auto-merge / Auto Merge` |
 | `examples/smoke.yml` | `smoke` | `smoke / Post-deploy Smoke` |
+| [`examples/dsh-update.yml`](examples/dsh-update.yml) | `watch` | [DSH 版本检查、草稿 PR 和异常通知](docs/DSH_UPDATE.md)（限四个已接入仓库） |
 | [`examples/dsh-compat.yml`](examples/dsh-compat.yml) | `dsh` | `dsh / DSH compatibility`（[只读插件验证及接入约定](docs/DSH_COMPAT.md)） |
 | `examples/acceptance.yml` | `acceptance` | `acceptance / Acceptance Gate`（另有辅助检查 `Acceptance Config` / `Acceptance Measure`；M1 仅观察，**不要**加入分支保护） |
 
