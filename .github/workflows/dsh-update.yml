@@ -4,7 +4,7 @@ on:
   workflow_call:
     secrets:
       DSH_APP_PRIVATE_KEY:
-        description: Supplied by the main-only dsh-publisher environment. Never forward from a caller.
+        description: Pass by name. Store the value only in the main-only dsh-publisher environment.
         required: false
       DSH_PIPELINE_TOKEN:
         description: Website-only publisher. Other callers use the dsh-publisher environment.
