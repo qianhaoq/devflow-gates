@@ -421,6 +421,16 @@ test('notification decisions cover failing, skipped and cancelled jobs without f
   assert.equal(outcome({ scan: ok, publish: { result: 'skipped' } }).reason, 'candidate')
   assert.equal(outcome({ publish: { ...ok, outputs: { number: '1', review: 'true' } } }).reason, 'review-required')
 })
+test('the isolated smoke step receives the receipt directory and SHA used for prepare and summary', () => {
+  const workflow = parse(readFileSync(new URL('../../.github/workflows/dsh-compat.yml', import.meta.url), 'utf8'))
+  const probes = workflow.jobs.probe.steps.filter((step) => step.run?.includes('probe.mjs'))
+  assert.equal(probes.length, 3)
+  assert.match(probes[1].run, /offline\.sh/)
+  for (const key of ['DSH_RUN_DIR', 'DSH_HEAD_SHA']) {
+    assert.ok(probes[0].env[key])
+    for (const step of probes.slice(1)) assert.equal(step.env[key], probes[0].env[key])
+  }
+})
 test('no PR caller, broad secret inheritance, write capability for test jobs or branch push code', () => {
   const workflow = parse(readFileSync(new URL('../../.github/workflows/dsh-update.yml', import.meta.url), 'utf8'))
   assert.deepEqual(Object.keys(workflow.on), ['workflow_call'])

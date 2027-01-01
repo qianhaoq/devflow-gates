@@ -81,6 +81,7 @@ jobs:
         working-directory: plugin
         env:
           DSH_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DSH_RUN_DIR: ${{ runner.temp }}/dsh-compat
         run: bash ../gates/scripts/dsh-compat/offline.sh ../gates/scripts/dsh-compat/probe.mjs
       - name: Summarize compatibility
         if: always()
