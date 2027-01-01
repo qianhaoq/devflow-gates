@@ -34,6 +34,10 @@ on:
           "ci / Build & Test\ncodex / Codex Review Gate\nqa / QA Gate"
         required: true
         type: string
+      dedicated_dsh_merge:
+        description: Leave DSH version branches to the separate verified approval workflow.
+        type: boolean
+        default: false
       merge_method:
         description: 'Merge method: squash | merge | rebase'
         required: false
@@ -89,6 +93,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           REQUIRED_CHECKS: ${{ inputs.required_checks }}
+          DEDICATED_DSH_MERGE: ${{ inputs.dedicated_dsh_merge }}
           MERGE_METHOD: ${{ inputs.merge_method }}
           REQUIRE_COPILOT: ${{ inputs.require_copilot }}
           COPILOT_SCOPE: ${{ inputs.copilot_scope }}
@@ -501,6 +506,11 @@ jobs:
                 pull_number: prNumber,
               });
 
+              if (process.env.DEDICATED_DSH_MERGE === 'true' &&
+                  /^automation\/dsh-\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(pr.head?.ref)) {
+                core.info(`PR #${prNumber} is reserved for the DSH approval workflow`);
+                return;
+              }
               if (pr.draft) {
                 core.info(`PR #${prNumber} is draft — skip`);
                 return;

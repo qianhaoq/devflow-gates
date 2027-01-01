@@ -9,6 +9,10 @@ on:
         description: npm latest, baseline, alpha or an exact version. Only latest can open a PR.
         type: string
         default: latest
+      verify_publisher:
+        description: Verify publisher identity on a dry run
+        type: boolean
+        default: false
       dry_run:
         description: Run checks without writing branches, PRs or issues
         type: boolean
@@ -30,7 +34,10 @@ jobs:
       issues: write
       actions: read
       checks: read
+      statuses: read
     uses: qianhaoq/devflow-gates/.github/workflows/dsh-update.yml@main # Pin the reviewed merge SHA in each caller.
     with:
+      auto_merge: true
+      verify_publisher: ${{ inputs.verify_publisher || false }}
       target: ${{ inputs.target || 'latest' }}
       dry_run: ${{ github.event_name != 'schedule' && inputs.dry_run }}

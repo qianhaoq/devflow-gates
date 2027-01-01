@@ -37,7 +37,7 @@ uses: qianhaoq/devflow-gates/.github/workflows/<工作流文件>.yml@main
 | `examples/understand-gate-cancel-heal.yml` | `understand-cancel-heal` | `understand-cancel-heal / Diff Quiz Gate Refresh`（**独立**工作流 `Diff Quiz Gate Cancel Heal` 监听主门禁 completed；仅 cancelled 时触发；**禁止**写进主文件自听） |
 | `examples/auto-merge.yml` | `auto-merge` | `auto-merge / Auto Merge` |
 | `examples/smoke.yml` | `smoke` | `smoke / Post-deploy Smoke` |
-| [`examples/dsh-update.yml`](examples/dsh-update.yml) | `watch` | [DSH 版本检查、草稿 PR 和异常通知](docs/DSH_UPDATE.md)（限四个已接入仓库） |
+| [`examples/dsh-update.yml`](examples/dsh-update.yml) | `watch` | [DSH 版本检查、自动适配与合入、异常通知](docs/DSH_UPDATE.md)（限四个已接入仓库） |
 | [`examples/dsh-compat.yml`](examples/dsh-compat.yml) | `dsh` | `dsh / DSH compatibility`（[只读插件验证及接入约定](docs/DSH_COMPAT.md)） |
 | `examples/acceptance.yml` | `acceptance` | `acceptance / Acceptance Gate`（另有辅助检查 `Acceptance Config` / `Acceptance Measure`；M1 仅观察，**不要**加入分支保护） |
 
@@ -329,6 +329,8 @@ post 步骤）；同样的上限（每 PR 一次、`run_attempt 3`、进行中�
 与分支保护都不会放行，不会造成误合并。
 
 ### 4. `.github/workflows/auto-merge.yml` — 自动合并
+
+已接入 [DSH 自动适配](docs/DSH_UPDATE.md) 的调用方可设置 `dedicated_dsh_merge: true`，将 `automation/dsh-<版本>` 的批准和合入全部交给 DSH 专用流程。两种 Auto Merge 入口默认都关闭该选项。
 
 | 输入 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |

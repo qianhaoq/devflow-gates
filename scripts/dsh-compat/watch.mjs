@@ -5,6 +5,7 @@ import { authorize, decide, hash, project, receiptName } from './watch-policy.mj
 import { github, notify, outcome, publish } from './watch-github.mjs'
 import { makePlan, applyPlan, validatePlan, verifyHelper } from './upgrade.mjs'
 import { requireCheck } from './policy.mjs'
+import { integrate } from './integrate.mjs'
 import { heartbeat, monitor } from './health.mjs'
 
 const env = process.env
@@ -30,6 +31,7 @@ const context = {
   event: env.GITHUB_EVENT_NAME,
   target: env.DSH_CHANNEL,
   dryRun: env.DSH_DRY_RUN === 'true',
+  autoMerge: env.DSH_AUTO_MERGE === 'true',
   paused: env.DSH_PAUSED === 'true',
 }
 requireCheck(['true', 'false'].includes(env.DSH_DRY_RUN), 'Missing run mode')
@@ -47,7 +49,7 @@ async function scan() {
   const decision = await decide(checkout(), context, api())
   const { version, integrity, companions = {}, action, baseline } = decision
   output('selection', JSON.stringify({ version, integrity, companions }))
-  for (const field of ['version', 'action', 'pr', 'reason']) output(field, decision[field] ?? '')
+  for (const field of ['version', 'action', 'pr', 'head', 'reason']) output(field, decision[field] ?? '')
   note(`DSH ${baseline} → ${version} · ${action}${context.dryRun ? ' · dry run' : ''}`)
 }
 async function plan() {
@@ -107,16 +109,40 @@ async function submit() {
     base,
     run,
     candidate: env.DSH_VERDICT,
+    opener: context.autoMerge && env.DSH_VERDICT === 'passed' ? github(repo, env.DSH_OPEN_TOKEN) : undefined,
+    attempt: env.GITHUB_RUN_ATTEMPT,
     files: approved(p),
   })
   output('number', result.number)
   output('review', result.review)
-  note('Draft PR #' + result.number)
+  output('head', result.head ?? '')
+  output('proof', result.proof ?? '')
+  note((result.proof ? 'Ready PR #' : 'Draft PR #') + result.number)
+}
+
+async function integratePull() {
+  requireCheck(context.autoMerge && !context.dryRun && context.target === 'latest', 'Integration is disabled')
+  const number = Number(env.DSH_PR)
+  try {
+    const merged = await integrate(api(), {
+      repo,
+      base,
+      number,
+      selected: selection(),
+      head: env.DSH_HEAD,
+      proof: env.DSH_PROOF,
+    })
+    output('state', 'merged')
+    note('DSH merged #' + number + ' · ' + merged)
+  } catch (err) {
+    output('reason', err.reason ?? 'integrate')
+    throw err
+  }
 }
 async function finish() {
   requireCheck(!context.dryRun, 'Dry runs never send notifications')
   const jobs = JSON.parse(env.DSH_JOBS)
-  const result = outcome(jobs)
+  const result = outcome(jobs, context.autoMerge)
   const version = jobs.scan.outputs?.version || ''
   if (!result.hold) {
     const state = await notify(api(), { repo, version, run, ...result })
@@ -131,6 +157,14 @@ async function finish() {
   }
 }
 
-const commands = { scan, plan, current: verify, candidate: verify, publish: submit, notify: finish }
+const commands = {
+  scan,
+  plan,
+  current: verify,
+  candidate: verify,
+  publish: submit,
+  integrate: integratePull,
+  notify: finish,
+}
 requireCheck(Object.hasOwn(commands, mode), 'Unknown operation')
 await commands[mode]()

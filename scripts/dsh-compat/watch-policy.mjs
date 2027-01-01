@@ -9,17 +9,29 @@ import { host, inventory, inspectRegistry, requireCheck, resolveTarget } from '.
 
 export const repositories = {
   'qianhaoq/dota2.ai': {
+    id: 1146738854,
     plugin: '@qianhaoq/dsh-dota2ai',
     manifest: 'packages/dsh/package.json',
     published: 'npm',
   },
   'qianhaoq/qh-dsh-dota-coach': {
+    id: 1438776781,
     plugin: '@qianhaoq/dsh-dota-coach',
     manifest: 'packages/coach/package.json',
     exact: true,
   },
-  'qianhaoq/qh-dsh-weixin': { plugin: '@qianhaoq/qh-dsh-weixin', manifest: 'package.json', exact: true },
-  'qianhaoq/MangaBabel': { plugin: 'dsh-mangababel', manifest: 'plugin/package.json', published: 'release' },
+  'qianhaoq/qh-dsh-weixin': {
+    id: 1435981972,
+    plugin: '@qianhaoq/qh-dsh-weixin',
+    manifest: 'package.json',
+    exact: true,
+  },
+  'qianhaoq/MangaBabel': {
+    id: 1519378838,
+    plugin: 'dsh-mangababel',
+    manifest: 'plugin/package.json',
+    published: 'release',
+  },
 }
 
 export const policyPath = '.github/dsh-compat.json'
@@ -28,6 +40,42 @@ export const sha = (value) => /^[0-9a-f]{40}$/.test(value)
 export const branch = (version) => `automation/dsh-${version}`
 export const marker = '<!-- dsh-watch:v1 -->'
 export const bot = 'github-actions[bot]'
+export const website = 'qianhaoq/dota2.ai'
+
+// The app can only open PRs. The website has an owner-scoped publisher.
+// Neither credential is passed to the approval job.
+export function publisher(repo, user) {
+  return repo === website
+    ? user?.type === 'User' && user.id === 12046046 && user.login === 'qianhaoq'
+    : user?.type === 'Bot' && user.id === 376362911 && user.login === 'qh-dsh-pr-publisher[bot]'
+}
+
+export function publication(pr) {
+  const body = pr.body?.replaceAll('\r\n', '\n')
+  if (!body?.startsWith(marker + '\n\n')) return null
+  const match = /^<!-- dsh-auto:v1:(\d{1,18}):(\d{1,6}):([a-f0-9]{40}) -->\n\n/.exec(
+    body.slice(marker.length + 2),
+  )
+  if (!match || match[3] !== pr.head.sha) return null
+  return { id: match[1], attempt: match[2] }
+}
+
+// Actions records this digest in a job name on the original main run.
+// Bind the exact published PR, including its initial description.
+export function publicationDigest(repo, base, pr, selected) {
+  return hash(
+    JSON.stringify([
+      repo,
+      base,
+      pr.number,
+      pr.head.sha,
+      pr.title,
+      pr.body.replaceAll('\r\n', '\n'),
+      selected.version,
+      selected.integrity,
+    ]),
+  )
+}
 
 export function project(repo, root) {
   const profile = repositories[repo]
@@ -200,17 +248,24 @@ export function pending(pulls, repo, target) {
   if (!owned.length) return null
   const [pr] = owned
   const version = pr.head.ref.slice('automation/dsh-'.length)
-  if (owned.length !== 1 || pr.user.login !== bot || !pr.body?.includes(marker) || !semver.valid(version))
+  const ready = publisher(repo, pr.user) && publication(pr)
+  if (
+    owned.length !== 1 ||
+    (!ready && pr.user?.login !== bot) ||
+    !pr.body?.includes(marker) ||
+    !semver.valid(version)
+  )
     return { action: 'blocked', reason: 'branch-conflict', pr: pr.number }
   if (pr.head.ref !== branch(target)) return { action: 'blocked', reason: 'upgrade-queued', pr: pr.number }
   if (pr.body.includes('<!-- dsh-review-required -->'))
     return { action: 'blocked', reason: 'review-required', pr: pr.number }
-  return { action: 'pending', pr: pr.number, head: pr.head.sha }
+  return { action: ready ? 'integrate' : 'pending', pr: pr.number, head: pr.head.sha }
 }
 
 // Only a registry change can open an upgrade. Re-runs of successful range tests
 // use a receipt tied to both the exact release bytes and the default branch SHA.
-export const receiptName = ({ version, integrity }, base) => `dsh-verified-${version}-${hash(integrity)}-${base}`
+export const receiptName = ({ version, integrity }, base) =>
+  `dsh-verified-${version}-${hash(integrity)}-${base}`
 
 export async function decide(project, context, git, provider = registry) {
   authorize(context)
@@ -222,8 +277,12 @@ export async function decide(project, context, git, provider = registry) {
   if (!dryRun) {
     const active = pending(await git.openPulls(), repo, version)
     if (active) {
+      if (active.action === 'integrate' && !context.autoMerge)
+        return { ...common, action: 'blocked', reason: 'review-required', pr: active.pr }
       if (active.action === 'pending' && (await git.redChecks(active.head)))
         return { ...common, action: 'blocked', reason: 'pr-checks', pr: active.pr }
+      if (active.action === 'pending' && context.autoMerge)
+        return { ...common, action: 'blocked', reason: 'review-required', pr: active.pr }
       return { ...common, ...active }
     }
     const last = await git.lastVerified()
