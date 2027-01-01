@@ -2,7 +2,22 @@ name: DSH release watcher
 
 on:
   workflow_call:
+    secrets:
+      DSH_APP_PRIVATE_KEY:
+        description: Supplied by the main-only dsh-publisher environment. Never forward from a caller.
+        required: false
+      DSH_PIPELINE_TOKEN:
+        description: Website-only publisher. Other callers use the dsh-publisher environment.
+        required: false
     inputs:
+      auto_merge:
+        description: Open passing candidates with a distinct publisher and approve verified PRs.
+        type: boolean
+        default: false
+      verify_publisher:
+        description: Check publisher access during an explicit manual dry run.
+        type: boolean
+        default: false
       target:
         description: Only latest may create PRs. Other targets are for manual dry runs.
         type: string
@@ -16,6 +31,7 @@ permissions:
   contents: read
 
 env:
+  DSH_AUTO_MERGE: ${{ inputs.auto_merge }}
   DSH_CHANNEL: ${{ inputs.target }}
   DSH_DRY_RUN: ${{ github.event_name != 'schedule' && inputs.dry_run }}
   DSH_PAUSED: ${{ vars.DSH_UPDATES_PAUSED }}
@@ -39,6 +55,7 @@ jobs:
       selection: ${{ steps.scan.outputs.selection }}
       reason: ${{ steps.scan.outputs.reason }}
       pr: ${{ steps.scan.outputs.pr }}
+      head: ${{ steps.scan.outputs.head }}
     steps:
       - id: gate
         env:
@@ -170,6 +187,7 @@ jobs:
           if-no-files-found: warn
 
   publish:
+    environment: dsh-publisher
     needs: [scan, plan, candidate]
     if: >-
       github.ref == 'refs/heads/main' && inputs.target == 'latest' &&
@@ -184,6 +202,8 @@ jobs:
     outputs:
       number: ${{ steps.publish.outputs.number }}
       review: ${{ steps.publish.outputs.review }}
+      head: ${{ steps.publish.outputs.head }}
+      proof: ${{ steps.publish.outputs.proof }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -197,16 +217,104 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.key }}
           path: ${{ runner.temp }}/dsh-plan
+      - id: app
+        if: inputs.auto_merge && needs.candidate.outputs.verdict == 'passed' && github.repository != 'qianhaoq/dota2.ai'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23liFHz57HHW2M0ksF
+          private-key: ${{ secrets.DSH_APP_PRIVATE_KEY }}
+          # With no owner override the token is restricted to this one repository.
+          permission-pull-requests: write
       - id: publish
         env:
+          DSH_OPEN_TOKEN: ${{ inputs.auto_merge && needs.candidate.outputs.verdict == 'passed' && (github.repository == 'qianhaoq/dota2.ai' && secrets.DSH_PIPELINE_TOKEN || steps.app.outputs.token) || '' }}
           DSH_SELECTION: ${{ needs.scan.outputs.selection }}
           DSH_DIGEST: ${{ needs.plan.outputs.digest }}
           DSH_VERDICT: ${{ needs.candidate.outputs.verdict }}
           GH_TOKEN: ${{ github.token }}
         run: node gates/scripts/dsh-compat/watch.mjs publish
 
+  # The public job name is immutable provenance for later retries. Only
+  # the trusted publisher can supply a fresh digest. The scan can resume an
+  # existing PR but must verify the original main run, not mint a new proof.
+  integrate:
+    name: integrate ${{ needs.publish.outputs.proof || 'retry' }}
+    needs: [scan, publish]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && vars.DSH_UPDATES_PAUSED != 'true' &&
+      inputs.auto_merge && inputs.target == 'latest' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) &&
+      needs.scan.result == 'success' &&
+      ((needs.publish.result == 'success' && needs.publish.outputs.proof != '') ||
+       (needs.publish.result == 'skipped' && needs.scan.outputs.action == 'integrate'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 48
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+      issues: read
+      actions: read
+    outputs:
+      state: ${{ steps.integrate.outputs.state }}
+      reason: ${{ steps.integrate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.scan.outputs.gates }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+        with:
+          plugin: 'false'
+      - id: integrate
+        env:
+          DSH_PR: ${{ needs.publish.outputs.number || needs.scan.outputs.pr }}
+          DSH_HEAD: ${{ needs.publish.outputs.head || needs.scan.outputs.head }}
+          DSH_PROOF: ${{ needs.publish.outputs.proof }}
+          DSH_SELECTION: ${{ needs.scan.outputs.selection }}
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-compat/watch.mjs integrate
+
+  # Explicit installation diagnostic only. No checkout or untrusted inputs.
+  publisher-check:
+    if: >-
+      inputs.auto_merge && inputs.verify_publisher && inputs.dry_run &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      vars.DSH_UPDATES_PAUSED != 'true'
+    name: publisher ${{ github.event.repository.id }}
+    environment: dsh-publisher
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - id: app
+        if: github.repository != 'qianhaoq/dota2.ai'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23liFHz57HHW2M0ksF
+          private-key: ${{ secrets.DSH_APP_PRIVATE_KEY }}
+          # With no owner override the token is restricted to this one repository.
+          permission-pull-requests: write
+      - name: Check publisher scope without opening a PR
+        env:
+          GH_TOKEN: ${{ github.repository == 'qianhaoq/dota2.ai' && secrets.DSH_PIPELINE_TOKEN || steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" == qianhaoq/dota2.ai ]]; then
+            gh api user | jq -e '.login == "qianhaoq" and .id == 12046046 and .type == "User"'
+          else
+            gh api installation/repositories | jq -e --arg repo "$GITHUB_REPOSITORY" \
+              '.total_count == 1 and .repositories[0].full_name == $repo'
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls?per_page=1" --silent
+          echo "Publisher identity and repository access verified for $GITHUB_REPOSITORY"
+
   notify:
-    needs: [scan, current, plan, candidate, publish]
+    needs: [scan, current, plan, candidate, publish, integrate]
     if: >-
       always() && github.ref == 'refs/heads/main' && vars.DSH_UPDATES_PAUSED != 'true' &&
       inputs.target == 'latest' &&

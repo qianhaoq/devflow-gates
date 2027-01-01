@@ -1,14 +1,29 @@
-// All write operations are concentrated here. No git push, forced updates,
-// workflow approvals, label changes, merges, or release endpoints.
+// Branch creation, PR publication and incident delivery. The separate
+// integration job never receives the opener credential.
 import semver from 'semver'
 import { requireCheck } from './policy.mjs'
-import { bot, branch, marker, sha, pending, release, repositories, hash } from './watch-policy.mjs'
+import {
+  bot,
+  branch,
+  marker,
+  sha,
+  pending,
+  release,
+  repositories,
+  hash,
+  publisher,
+  publicationDigest,
+} from './watch-policy.mjs'
 
 export function github(repo, token, request = fetch) {
   requireCheck(Object.hasOwn(repositories, repo) && token, 'Missing repository or scoped token')
   const owner = repo.split('/')[0]
   async function api(path, { method = 'GET', body, missing = false } = {}) {
-    const response = await request('https://api.github.com/repos/' + repo + '/' + path, {
+    const url =
+      path === 'graphql'
+        ? 'https://api.github.com/graphql'
+        : 'https://api.github.com/repos/' + repo + '/' + path
+    const response = await request(url, {
       method,
       redirect: 'error',
       signal: AbortSignal.timeout(30000),
@@ -28,13 +43,20 @@ export function github(repo, token, request = fetch) {
   async function list(path) {
     const rows = []
     for (let page = 1; page <= 20; page++) {
-      const batch = await api(path + '&per_page=100&page=' + page)
+      const batch = await api(path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page)
       rows.push(...batch)
       if (batch.length < 100) return rows
     }
     throw new Error('Excessive pagination. Stop before creating a duplicate.')
   }
   return {
+    api,
+    list,
+    async graphql(query, variables) {
+      const result = await post('graphql', { query, variables })
+      requireCheck(result.data && !result.errors?.length, 'Unable to verify review state')
+      return result.data
+    },
     main: async () => (await api('git/ref/heads/main')).object.sha,
     openPulls: () => list('pulls?base=main&state=open'),
     previousPull: async (ref) =>
@@ -54,7 +76,9 @@ export function github(repo, token, request = fetch) {
       // upload artifacts. Only a completed default-branch watcher counts.
       const hits = await api('actions/artifacts?per_page=100')
       for (const item of hits.artifacts) {
-        const match = /^dsh-verified-(\d+\.\d+\.\d+(?:-rc\.\d+)?)-([a-f0-9]{64})-([a-f0-9]{40})$/.exec(item.name)
+        const match = /^dsh-verified-(\d+\.\d+\.\d+(?:-rc\.\d+)?)-([a-f0-9]{64})-([a-f0-9]{40})$/.exec(
+          item.name,
+        )
         if (
           !match ||
           item.expired ||
@@ -105,6 +129,7 @@ export function github(repo, token, request = fetch) {
       return commit.sha
     },
     head: async (ref) => (await api('git/ref/heads/' + ref)).object.sha,
+    openReady: (title, head, body) => post('pulls', { title, head, base: 'main', body, draft: false }),
     openDraft: (title, head, body) => post('pulls', { title, head, base: 'main', body, draft: true }),
     incidents: async (prefix = marker) =>
       (await list('issues?state=open&creator=' + encodeURIComponent(bot))).filter(
@@ -123,7 +148,18 @@ export function manualReview(baseline, version, candidate) {
   )
 }
 
-export function description({ repo, version, baseline, base, run, candidate, review, files, integrity }) {
+export function description({
+  repo,
+  version,
+  baseline,
+  base,
+  run,
+  candidate,
+  review,
+  files,
+  integrity,
+  stamp,
+}) {
   const bullets = Object.keys(files)
     .map((path) => '- `' + path + '`')
     .join('\n')
@@ -136,6 +172,7 @@ export function description({ repo, version, baseline, base, run, candidate, rev
   }
   return [
     marker,
+    ...(stamp ? [stamp] : []),
     ...(review ? ['<!-- dsh-review-required -->'] : []),
     '## 变更说明 | What Changed',
     'DSH `' + baseline + '` → `' + version + '`',
@@ -144,7 +181,9 @@ export function description({ repo, version, baseline, base, run, candidate, rev
     '当前插件需要适配 npm latest。已有的版本范围、测试断言和审核流程须保留。',
     '## 风险评估 | Risk Assessment',
     tips[repo],
-    '未自动批准、合入、发布或修改密钥。需检查流式响应、API 兼容性与部署影响。若 GitHub 挂起后续 CI，请在此 PR 中批准运行工作流。',
+    stamp
+      ? '仅本次生成的提交可自动处理。检查通过且没有阻塞评审后由 GitHub Actions 批准并合入。添加 `no-auto-merge` 可暂停。请关注流式响应、API 和部署影响。'
+      : '草稿不自动批准或合入。需检查流式响应、API 兼容性与部署影响。',
     '## 测试情况 | How Tested',
     '[基线与候选运行](' + run + ')，基线提交 `' + base + '`。基线验证通过。',
     candidate === 'passed'
@@ -152,14 +191,28 @@ export function description({ repo, version, baseline, base, run, candidate, rev
       : '候选未通过，阶段为 `' + candidate + '`。请根据运行日志完成迁移，禁止跳过失败断言。',
     '宿主 npm 完整性 `' + integrity + '`。',
     '## AI 辅助 | Agent Note',
-    '由固定脚本创建的草稿。仅更新明确列出的依赖和配置，未调用模型生成代码。',
+    '由固定脚本创建。仅更新明确列出的依赖和配置，未调用模型生成代码。',
   ].join('\n\n')
 }
 
-export async function publish({ project, git, selected, base, run, candidate, files, provider }) {
+export async function publish({
+  project,
+  git,
+  selected,
+  base,
+  run,
+  candidate,
+  files,
+  provider,
+  opener,
+  attempt,
+}) {
   const { repo, policy } = project
   const { version, integrity } = selected
-  requireCheck(['passed', 'build', 'declaration', 'smoke', 'tests'].includes(candidate), 'No candidate verdict')
+  requireCheck(
+    ['passed', 'build', 'declaration', 'smoke', 'tests'].includes(candidate),
+    'No candidate verdict',
+  )
   const latest = await release(project, 'latest', provider)
   requireCheck(
     latest.version === version && latest.integrity === integrity,
@@ -169,6 +222,7 @@ export async function publish({ project, git, selected, base, run, candidate, fi
   const ref = branch(version)
   const open = pending(await git.openPulls(), repo, version)
   if (open) {
+    requireCheck(!opener, 'Another upgrade was published during validation')
     requireCheck(
       open.action === 'pending' || open.reason === 'review-required',
       'An upgrade is already in progress',
@@ -177,7 +231,12 @@ export async function publish({ project, git, selected, base, run, candidate, fi
   }
   requireCheck(!(await git.previousPull(ref)), 'Respect the previously closed PR')
   const title = 'chore(dsh): adapt plugin to ' + version
-  const review = manualReview(policy.baseline, version, candidate)
+  const ready = !!opener && candidate === 'passed'
+  const review = !ready && manualReview(policy.baseline, version, candidate)
+  const commit = await git.createBranch(ref, base, files, title)
+  const runId = run.split('/').at(-1)
+  if (ready) requireCheck(sha(commit) && /^\d+$/.test(runId) && /^\d+$/.test(attempt), 'Invalid publication')
+  const stamp = ready ? `<!-- dsh-auto:v1:${runId}:${attempt}:${commit} -->` : null
   const body = description({
     repo,
     version,
@@ -188,12 +247,32 @@ export async function publish({ project, git, selected, base, run, candidate, fi
     review,
     files,
     integrity,
+    stamp,
   })
-  const commit = await git.createBranch(ref, base, files, title)
   requireCheck(
     (await git.main()) === base && (await git.head(ref)) === commit,
     'Revision changed before PR creation',
   )
+  if (ready) {
+    const pr = await opener.openReady(title, ref, body)
+    requireCheck(
+      publisher(repo, pr.user) &&
+        pr.draft === false &&
+        pr.head.sha === commit &&
+        pr.base.ref === 'main' &&
+        pr.title === title &&
+        pr.body?.replaceAll('\r\n', '\n') === body &&
+        pr.head.ref === ref &&
+        pr.head.repo?.full_name === repo,
+      'Unexpected DSH PR identity',
+    )
+    return {
+      number: pr.number,
+      review: false,
+      head: commit,
+      proof: publicationDigest(repo, base, pr, selected),
+    }
+  }
   const pr = await git.openDraft(title, ref, body)
   requireCheck(
     pr.draft === true && pr.head.sha === commit && pr.base.ref === 'main',
@@ -213,10 +292,16 @@ const reasons = {
   'upgrade-queued': '上一条升级 PR 尚未处理，已保留新版本等待下一轮',
   'previously-closed': '该版本已有关闭的升级 PR，未重复创建',
   'pr-checks': '升级 PR 的 CI 异常，需要处理',
-  'review-required': '跨版本迁移或候选回归需要人工复核',
+  'review-required': '升级候选需人工复核',
+  'pr-identity': '升级 PR 与原始提交、发布记录或当前主分支不一致',
+  'pr-review': '升级 PR 被暂停或有阻塞评审',
+  'pr-timeout': '升级 PR 的检查或独立评审未在时限内完成',
+  'pr-approval': 'GitHub 未确认升级提交的正式批准',
+  'pr-merge': '升级 PR 未能安全合入',
+  integrate: '自动核验中断或 GitHub 状态不可用',
 }
 
-export function outcome(jobs) {
+export function outcome(jobs, autoMerge = false) {
   const value = (name) => jobs[name]?.outputs ?? {}
   const scan = value('scan')
   const pr = value('publish').number || scan.pr
@@ -227,6 +312,15 @@ export function outcome(jobs) {
     return { reason: 'web-host', pr }
   if (failure) return { reason: failure, pr }
   if (scan.action === 'blocked') return { reason: scan.reason, pr }
+  if (
+    scan.action === 'integrate' ||
+    value('publish').proof ||
+    (autoMerge && value('candidate').verdict === 'passed')
+  ) {
+    if (jobs.integrate?.result === 'success' && value('integrate').state === 'merged') return { pr }
+    const reason = value('integrate').reason
+    return { reason: Object.hasOwn(reasons, reason) ? reason : 'integrate', pr }
+  }
   if (scan.action === 'pending') return { pr }
   if (value('plan').status === 'cooldown') return { hold: true }
   if (['current', 'verified'].includes(scan.action)) return {}
@@ -260,7 +354,7 @@ export async function notify(git, { repo, version, reason, pr, run }) {
     '[检查运行](' + run + ')',
     ...(link ? ['[适配 PR](' + link + ')'] : []),
     '',
-    '请检查失败步骤和拟议变更。自动流程保留现有分支，不会合并或发布。',
+    '请检查运行记录和当前 PR。仅原始提交恢复正常且通过全部检查后才可自动合入。',
   ].join('\n')
   await git.openIncident(title, body)
   return 'notified'

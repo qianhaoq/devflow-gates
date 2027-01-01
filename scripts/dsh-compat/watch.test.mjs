@@ -13,6 +13,8 @@ import {
   decide,
   pending,
   receiptName,
+  publicationDigest,
+  publication,
 } from './watch-policy.mjs'
 import { edits, validatePlan, makePlan, checkHelper } from './upgrade.mjs'
 import { compare } from './exercise.mjs'
@@ -227,7 +229,10 @@ test('existing draft, manual edit, queued release, failed CI and deliberate clos
   assert.equal(pending([pr], wx, next).reason, 'upgrade-queued')
   assert.equal(pending([pr, { ...pr, number: 13 }], wx, next).reason, 'branch-conflict')
   assert.equal(pending([{ ...pr, user: { login: 'human' } }], wx, version).reason, 'branch-conflict')
-  assert.equal(pending([{ ...pr, head: { ...pr.head, repo: { full_name: 'other/fork' } } }], wx, version), null)
+  assert.equal(
+    pending([{ ...pr, head: { ...pr.head, repo: { full_name: 'other/fork' } } }], wx, version),
+    null,
+  )
   const blocked = await decide(
     fixture(),
     context,
@@ -256,7 +261,12 @@ test('only a verified baseline and reproducible failure justify range changes', 
     'baseline',
     'repeat',
   ])
-  assert.deepEqual(await run('probe', ['smoke', 'complete', 'smoke']), ['adapt', 'target', 'baseline', 'repeat'])
+  assert.deepEqual(await run('probe', ['smoke', 'complete', 'smoke']), [
+    'adapt',
+    'target',
+    'baseline',
+    'repeat',
+  ])
   assert.deepEqual(await run('upgrade', ['complete']), ['adapt', 'baseline'])
   await assert.rejects(run('probe', ['registry']), /preflight/)
   await assert.rejects(run('probe', ['web-host']), /preflight/)
@@ -353,6 +363,57 @@ test('a successful PR is silent, draft-only and idempotent; a regression still p
   )
   await assert.rejects(publisher({}, { candidate: 'timeout' }), /verdict/)
 })
+test('only the independent opener can publish a verified, resumable ready PR', async () => {
+  let created
+  const app = { login: 'qh-dsh-pr-publisher[bot]', type: 'Bot', id: 376362911 }
+  const opener = {
+    openReady(title, ref, body) {
+      assert.equal(ref, branch(version))
+      assert.equal(title, 'chore(dsh): adapt plugin to ' + version)
+      assert.doesNotMatch(body, /dsh-review-required/)
+      created = { ...pr, draft: false, user: app, title, body: body.replaceAll('\n', '\r\n') }
+      return created
+    },
+  }
+  const options = { opener, attempt: '2' }
+  const output = await publisher({ openDraft: assert.fail }, options)
+  assert.deepEqual(output, {
+    number: 12,
+    review: false,
+    head,
+    proof: publicationDigest(wx, base, created, selected),
+  })
+  assert.deepEqual(publication(created), { id: '12', attempt: '2' })
+  const git = { openPulls: () => [created] }
+  assert.deepEqual(pending([created], wx, version), { action: 'integrate', pr: 12, head })
+  assert.equal((await decide(fixture(), { ...context, autoMerge: true }, git, registry)).action, 'integrate')
+  assert.equal((await decide(fixture(), context, git, registry)).action, 'blocked')
+  const legacy = { openPulls: () => [pr], redChecks: () => false }
+  assert.equal(
+    (await decide(fixture(), { ...context, autoMerge: true }, legacy, registry)).reason,
+    'review-required',
+  )
+  await assert.rejects(publisher(git, options), /Another upgrade/)
+  assert.deepEqual(
+    await publisher({}, { ...options, candidate: 'tests', opener: { openReady: assert.fail } }),
+    { number: 12, review: true },
+  )
+  for (const tamper of [
+    { user: { login: bot } },
+    { user: { ...app, id: 1 } },
+    { title: 'edited' },
+    { body: marker },
+    { draft: true },
+    { head: { ...pr.head, sha: base } },
+  ]) {
+    await assert.rejects(
+      publisher({}, { attempt: '2', opener: { openReady: () => ({ ...created, ...tamper }) } }),
+      /Unexpected DSH PR identity/,
+    )
+  }
+  await assert.rejects(publisher({}, { opener, attempt: '0\nspoof' }), /Invalid publication/)
+})
+
 test('pinned default-branch receipts only, even if a PR spoofs a successful artifact', async () => {
   const name = receiptName(selected, base)
   const digest = { version, hash: hash(integrity), base }
@@ -457,10 +518,15 @@ test('notification decisions cover failing, skipped and cancelled jobs without f
   assert.deepEqual(outcome({ scan: { ...ok, outputs: { action: 'current' } } }), {})
   assert.deepEqual(outcome({ plan: { ...ok, outputs: { status: 'cooldown' } } }), { hold: true })
   assert.equal(outcome({ scan: ok, publish: { result: 'skipped' } }).reason, 'candidate')
-  assert.equal(outcome({ publish: { ...ok, outputs: { number: '1', review: 'true' } } }).reason, 'review-required')
+  assert.equal(
+    outcome({ publish: { ...ok, outputs: { number: '1', review: 'true' } } }).reason,
+    'review-required',
+  )
 })
 test('the isolated smoke step receives the receipt directory and SHA used for prepare and summary', () => {
-  const workflow = parse(readFileSync(new URL('../../.github/workflows/dsh-compat.yml', import.meta.url), 'utf8'))
+  const workflow = parse(
+    readFileSync(new URL('../../.github/workflows/dsh-compat.yml', import.meta.url), 'utf8'),
+  )
   const probes = workflow.jobs.probe.steps.filter((step) => step.run?.includes('probe.mjs'))
   assert.equal(probes.length, 3)
   assert.match(probes[1].run, /offline\.sh/)
@@ -470,18 +536,78 @@ test('the isolated smoke step receives the receipt directory and SHA used for pr
   }
 })
 test('no PR caller, broad secret inheritance, write capability for test jobs or branch push code', () => {
-  const workflow = parse(readFileSync(new URL('../../.github/workflows/dsh-update.yml', import.meta.url), 'utf8'))
+  const workflow = parse(
+    readFileSync(new URL('../../.github/workflows/dsh-update.yml', import.meta.url), 'utf8'),
+  )
   assert.deepEqual(Object.keys(workflow.on), ['workflow_call'])
   assert.equal(workflow.on.workflow_call.inputs.dry_run.default, true)
+  assert.equal(workflow.on.workflow_call.inputs.auto_merge.default, false)
+  assert.equal(workflow.on.workflow_call.inputs.verify_publisher.default, false)
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   assert.deepEqual(workflow.jobs.publish.permissions, { contents: 'write', 'pull-requests': 'write' })
   assert.deepEqual(workflow.jobs.notify.permissions, { contents: 'read', issues: 'write', actions: 'read' })
   for (const [name, job] of Object.entries(workflow.jobs)) {
     assert.ok(job['timeout-minutes'] && job['runs-on'] === 'ubuntu-latest')
-    if (!['publish', 'notify'].includes(name)) assert.ok(!Object.values(job.permissions ?? {}).includes('write'))
+    if (name === 'integrate') {
+      assert.deepEqual(job.permissions, {
+        contents: 'write',
+        'pull-requests': 'write',
+        checks: 'read',
+        statuses: 'read',
+        issues: 'read',
+        actions: 'read',
+      })
+      assert.equal(job.environment, undefined)
+      assert.doesNotMatch(
+        JSON.stringify(job),
+        /secrets\.|DSH_OPEN_TOKEN|download-artifact|create-github-app-token/,
+      )
+      assert.deepEqual(
+        job.steps.map((s) => s.uses ?? s.run),
+        [
+          'actions/checkout@v6',
+          './gates/scripts/dsh-compat',
+          'node gates/scripts/dsh-compat/watch.mjs integrate',
+        ],
+      )
+      assert.equal(job.steps[0].with.repository, 'qianhaoq/devflow-gates')
+      assert.equal(job.steps[0].with.ref, '${{ needs.scan.outputs.gates }}')
+      assert.equal(job.steps[1].with.plugin, 'false')
+      for (const condition of [
+        'inputs.auto_merge',
+        'refs/heads/main',
+        '!inputs.dry_run',
+        "inputs.target == 'latest'",
+        'DSH_UPDATES_PAUSED',
+      ]) {
+        assert.ok(job.if.includes(condition))
+      }
+      assert.match(job.name, /needs\.publish\.outputs\.proof/)
+      assert.ok(workflow.jobs.notify.needs.includes(name))
+    } else if (!['publish', 'notify'].includes(name))
+      assert.ok(!Object.values(job.permissions ?? {}).includes('write'))
+    if (['publish', 'publisher-check'].includes(name)) {
+      assert.equal(job.environment, 'dsh-publisher')
+      const app = job.steps.find((step) => step.id === 'app')
+      assert.match(app.uses, /^actions\/create-github-app-token@[a-f0-9]{40}$/)
+      assert.deepEqual(app.with, {
+        'client-id': 'Iv23liFHz57HHW2M0ksF',
+        'private-key': '${{ secrets.DSH_APP_PRIVATE_KEY }}',
+        'permission-pull-requests': 'write',
+      })
+      assert.match(app.if, /github\.repository != 'qianhaoq\/dota2\.ai'/)
+    } else {
+      assert.equal(job.environment, undefined)
+      assert.doesNotMatch(JSON.stringify(job), /secrets\.|DSH_OPEN_TOKEN/)
+    }
     for (const step of job.steps.filter((s) => s.uses?.startsWith('actions/checkout')))
       assert.equal(step.with['persist-credentials'], false)
   }
+  const diagnostic = workflow.jobs['publisher-check']
+  assert.deepEqual(diagnostic.permissions, {})
+  assert.match(diagnostic.if, /inputs\.verify_publisher && inputs\.dry_run/)
+  assert.match(diagnostic.if, /github\.event_name == 'workflow_dispatch'/)
+  assert.doesNotMatch(JSON.stringify(diagnostic), /checkout|publish\.mjs|watch\.mjs/)
   assert.match(workflow.jobs.publish.if, /needs\.candidate\.result == 'success'/)
   assert.doesNotMatch(workflow.jobs.publish.if, /web-host/)
   assert.match(workflow.jobs.publish.if, /!inputs\.dry_run/)

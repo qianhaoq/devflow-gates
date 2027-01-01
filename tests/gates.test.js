@@ -199,7 +199,7 @@ const UNL_KW = 'This is a security problem.';
     assert.ok(!scripts(files[1])[0].includes('github.rest.actions'), 'read-only entry point never calls Actions API');
   });
 
-  async function runAutoMerge(file, { checks, pr = {}, threads = [], attempt = 1, healError = false } = {}) {
+  async function runAutoMerge(file, { checks, pr = {}, threads = [], attempt = 1, healError = false, dedicatedDsh = false } = {}) {
     const merged = [], reruns = [], actionCalls = [], infos = [], warnings = [], failed = [];
     const sha = 'c0ffee0000000000000000000000000000000000';
     const pull = { number: 1, state: 'open', draft: false, merged: false, title: 'Test PR',
@@ -227,7 +227,7 @@ const UNL_KW = 'This is a security problem.';
     await new AsyncFunction('github', 'context', 'core', 'process', scripts(file)[0])(
       github, { repo: { owner: 'o', repo: 'r' }, eventName: 'workflow_dispatch', payload: { inputs: { pr_number: '1' } } },
       { info: m => infos.push(m), warning: m => warnings.push(m), setFailed: m => failed.push(m) },
-      { env: { REQUIRED_CHECKS: 'ci / Build & Test\ncodex / Codex Review Gate', MERGE_METHOD: 'squash' } });
+      { env: { REQUIRED_CHECKS: 'ci / Build & Test\ncodex / Codex Review Gate', MERGE_METHOD: 'squash', DEDICATED_DSH_MERGE: String(dedicatedDsh) } });
     assert.deepStrictEqual(failed, []);
     assert.deepStrictEqual(warnings, healError ? warnings.filter(m => m.includes('could not heal')) : [],
       'unexpected evaluator errors must not masquerade as a blocked merge');
@@ -238,6 +238,16 @@ const UNL_KW = 'This is a security problem.';
     details_url: 'https://github.com/o/r/actions/runs/42/job/77' });
   const greenChecks = () => [amCheck('ci / Build & Test', 1), amCheck('codex / Codex Review Gate', 2)];
   for (const file of ['auto-merge.yml', 'auto-merge-readonly.yml']) {
+    await t(`${file}: a dedicated DSH publisher exclusively owns version branches, not release command sync`, async () => {
+      for (const [ref, dedicatedDsh, expected] of [
+        ['automation/dsh-0.4.1-rc.2', true, 0], ['automation/dsh-1.2.3', true, 0],
+        ['automation/dsh-command-version', true, 1], ['automation/dsh-0.4.1', false, 1],
+      ]) {
+        const head = { sha: 'a'.repeat(40), ref };
+        const result = await runAutoMerge(file, { checks: greenChecks(), pr: { head }, dedicatedDsh });
+        assert.strictEqual(result.merged.length, expected, ref);
+      }
+    });
     for (const state of ['missing', 'queued', 'in_progress', 'failure', 'timed_out', 'skipped', 'cancelled']) {
       await t(`${file}: full evaluator blocks ${state}, including older success`, async () => {
         const checks = greenChecks();
