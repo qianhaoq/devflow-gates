@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
+import { webControl } from './web-control.mjs'
 import { host, resolveTarget, inventory, inspectRegistry, checkDelivery, requireCheck, verifyHead, validateEvidence } from './policy.mjs'
 
 const env = process.env
@@ -79,7 +80,7 @@ async function prepare(report) {
   report.stage = 'smoke'
 }
 
-function smoke(report) {
+async function smoke(report) {
   const dir = mkdtempSync(join(root, 'smoke-'))
   const receipt = join(dir, 'passed.json')
   const file = join(archives, report.archive)
@@ -87,6 +88,11 @@ function smoke(report) {
   requireCheck(report.status === 'prepared' && report.sha === revision() && report.sha === env.DSH_HEAD_SHA,
     'Refusing to execute a different checkout')
   requireCheck(digest(file) === report.archiveSha256 && getVersion() === report.target, 'Smoke inputs have changed')
+  if (report.repository === 'qianhaoq/dota2.ai') {
+    report.stage = 'web-host'
+    report.webHost = await webControl(cli)
+    requireCheck(report.webHost === 'clean', 'Standalone DSH web failed before plugin installation: ' + report.webHost)
+  }
   const prefix = report.testDirectory ? ['--prefix', report.testDirectory] : []
   report.stage = 'smoke'
   execFileSync('npm', [...prefix, 'run', 'test:dsh-compat'], {
@@ -132,6 +138,7 @@ if (mode === 'summary') {
     `Plugin: ${safe(report.plugin)}@${safe(report.pluginVersion)}`,
     `Baseline: ${safe(report.baseline)} · Target: ${safe(report.target)} · Actual: ${safe(report.actualHost)}`,
     `Archive SHA-256: ${report.archiveSha256 ?? 'unavailable'}`,
+    ...(report.webHost ? ['Standalone DSH web: ' + safe(report.webHost)] : []),
     `Passed cases: ${report.checks?.join(', ') || 'unverified'}`,
   ].join('\n\n')
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary + '\n')
@@ -140,7 +147,7 @@ if (mode === 'summary') {
 } else {
   try {
     if (mode === 'prepare') await prepare(report)
-    else if (mode === 'smoke') smoke(report)
+    else if (mode === 'smoke') await smoke(report)
     else throw new Error('Expected prepare, smoke or summary')
   } catch (error) {
     report.status = 'failed'

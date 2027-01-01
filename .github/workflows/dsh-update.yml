@@ -174,7 +174,8 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && inputs.target == 'latest' &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) &&
-      needs.plan.outputs.status == 'ready' && needs.candidate.outputs.verdict != ''
+      needs.plan.outputs.status == 'ready' && needs.candidate.result == 'success' &&
+      contains(fromJSON('["passed","build","declaration","smoke","tests"]'), needs.candidate.outputs.verdict)
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
