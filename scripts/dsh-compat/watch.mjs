@@ -88,6 +88,9 @@ async function verify() {
     action: env.DSH_ACTION,
     root: join(env.RUNNER_TEMP, 'dsh-evidence'),
     summary: env.GITHUB_STEP_SUMMARY,
+  }).catch((error) => {
+    if (error?.code === 'DSH_WEB_HOST') output('verdict', 'web-host')
+    throw error
   })
   output('verdict', verdict)
   note('DSH ' + mode + ' · ' + verdict)

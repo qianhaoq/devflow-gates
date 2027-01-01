@@ -227,6 +227,8 @@ test('only a verified baseline and reproducible failure justify range changes', 
   assert.deepEqual(await run('probe', ['smoke', 'complete', 'smoke']), ['adapt', 'target', 'baseline', 'repeat'])
   assert.deepEqual(await run('upgrade', ['complete']), ['adapt', 'baseline'])
   await assert.rejects(run('probe', ['registry']), /preflight/)
+  await assert.rejects(run('probe', ['web-host']), /preflight/)
+  await assert.rejects(run('probe', ['smoke', 'complete', 'web-host']), /replay/)
   await assert.rejects(run('probe', ['declaration', 'smoke']), /baseline/)
   await assert.rejects(run('replay', ['declaration']), /failed/)
 })
@@ -416,6 +418,10 @@ test('notification decisions cover failing, skipped and cancelled jobs without f
   const ok = { result: 'success', outputs: {} }
   for (const name of ['scan', 'current', 'plan', 'candidate', 'publish'])
     for (const result of ['failure', 'cancelled']) assert.equal(outcome({ [name]: { result } }).reason, name)
+  for (const name of ['current', 'candidate']) {
+    const failed = { result: 'failure', outputs: { verdict: 'web-host' } }
+    assert.equal(outcome({ [name]: failed }).reason, 'web-host')
+  }
   assert.deepEqual(outcome({ scan: { ...ok, outputs: { action: 'current' } } }), {})
   assert.deepEqual(outcome({ plan: { ...ok, outputs: { status: 'cooldown' } } }), { hold: true })
   assert.equal(outcome({ scan: ok, publish: { result: 'skipped' } }).reason, 'candidate')
@@ -444,6 +450,8 @@ test('no PR caller, broad secret inheritance, write capability for test jobs or 
     for (const step of job.steps.filter((s) => s.uses?.startsWith('actions/checkout')))
       assert.equal(step.with['persist-credentials'], false)
   }
+  assert.match(workflow.jobs.publish.if, /needs\.candidate\.result == 'success'/)
+  assert.doesNotMatch(workflow.jobs.publish.if, /web-host/)
   assert.match(workflow.jobs.publish.if, /!inputs\.dry_run/)
   assert.match(workflow.jobs.notify.if, /!inputs\.dry_run/)
 })

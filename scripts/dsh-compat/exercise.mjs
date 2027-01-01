@@ -153,6 +153,11 @@ export async function exercise(project, selected, { mode, action, base, root, su
       report.archiveSha256 === hash(readFileSync(archive.path))
     )
       return 'complete'
+    if (report.status === 'failed' && report.stage === 'web-host' && repo === 'qianhaoq/dota2.ai') {
+      throw Object.assign(new Error('An empty DSH web profile failed before installing the plugin'), {
+        code: 'DSH_WEB_HOST',
+      })
+    }
     // A failed namespace setup, timeout or missing receipt with no final
     // report is infrastructure, never evidence that the plugin needs changes.
     requireCheck(

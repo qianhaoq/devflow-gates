@@ -204,6 +204,7 @@ export async function publish({ project, git, selected, base, run, candidate, fi
 
 const reasons = {
   scan: '检查 npm 版本、SDK 完整性或仓库状态失败',
+  'web-host': '未装插件的 DSH Web 启动失败，已暂停生成适配草稿',
   current: '旧版对照或已交付插件的验证未完成',
   plan: '无法安全生成版本和锁文件补丁',
   candidate: '候选构建环境或实包验证失败',
@@ -222,6 +223,8 @@ export function outcome(jobs) {
   const failure = ['scan', 'current', 'plan', 'candidate', 'publish'].find((name) =>
     ['failure', 'cancelled'].includes(jobs[name]?.result),
   )
+  if (['current', 'candidate'].includes(failure) && value(failure).verdict === 'web-host')
+    return { reason: 'web-host', pr }
   if (failure) return { reason: failure, pr }
   if (scan.action === 'blocked') return { reason: scan.reason, pr }
   if (scan.action === 'pending') return { pr }
