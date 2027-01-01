@@ -1,0 +1,19 @@
+name: DSH workflow test
+on:
+  pull_request:
+    paths:
+      - .github/workflows/dsh-compat*.yml
+      - scripts/dsh-compat/**
+      - tests/dsh-plugin/**
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    uses: ./.github/workflows/dsh-compat.yml
+    with:
+      target: baseline
+      build_command: |
+        cp tests/dsh-plugin/policy.json .github/dsh-compat.json
+        npm pack ./tests/dsh-plugin --pack-destination "$DSH_PACK_DIR" --ignore-scripts

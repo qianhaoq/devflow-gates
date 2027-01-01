@@ -1,0 +1,9 @@
+{
+  "name": "dsh-compat-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "test:dsh-compat": "node smoke.mjs" },
+  "files": ["cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "dsh": "0.4.0-rc.2" }
+}

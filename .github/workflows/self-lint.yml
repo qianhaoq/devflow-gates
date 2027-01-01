@@ -65,6 +65,12 @@ jobs:
         run: |
           python3 tests/acceptance_test.py
 
+      - name: Test the DSH probe with registry fixtures
+        working-directory: scripts/dsh-compat
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
       - name: Reject workflow self-listeners
         run: |
           python3 scripts/check-no-self-listen.py

@@ -1,0 +1,23 @@
+name: DSH compatibility
+on:
+  pull_request:
+    paths: ['plugin/**', 'scripts/**', 'tests/**', 'package*.json', '.github/dsh-compat.json', '.github/workflows/dsh-compat.yml']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'latest, baseline, alpha or a version such as 0.4.0-rc.2'
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+
+jobs:
+  dsh:
+    # Replace the example ref with a reviewed, merged commit SHA.
+    uses: qianhaoq/devflow-gates/.github/workflows/dsh-compat.yml@main
+    with:
+      target: ${{ inputs.target || 'latest' }}
+      build_command: |
+        npm ci
+        npm pack ./plugin --pack-destination "$DSH_PACK_DIR"

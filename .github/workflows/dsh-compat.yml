@@ -1,0 +1,112 @@
+# Only pull_request and manual probes. Never pass secrets or run this from pull_request_target.
+name: Reusable DSH compatibility
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: 'latest, baseline, alpha or an exact DSH version'
+        type: string
+        default: latest
+      build_command:
+        description: 'Build a single plugin .tgz into $DSH_PACK_DIR and prepare offline fixtures'
+        type: string
+        required: true
+      go_version:
+        description: 'Optional Go toolchain for plugins shipping an extractor'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: DSH compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate caller and resolve this reusable workflow revision
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          WORKFLOW_JOB: ${{ toJSON(job) }}
+        run: |
+          case "$EVENT" in
+            pull_request|workflow_dispatch) ;;
+            *) echo "Use pull_request or workflow_dispatch" >&2; exit 1 ;;
+          esac
+          sha=$(jq -er '.workflow_sha | select(test("^[a-f0-9]{40}$"))' <<< "$WORKFLOW_JOB")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ steps.gate.outputs.sha }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: plugin
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Install probe tools
+        run: |
+          npm ci --prefix gates/scripts/dsh-compat --ignore-scripts --no-audit --no-fund
+          npm install -g pnpm@11.28.5 --ignore-scripts --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/dsh-compat/packages"
+      - uses: actions/setup-go@v6
+        if: inputs.go_version != ''
+        with:
+          go-version: ${{ inputs.go_version }}
+          cache: false
+      - name: Build plugin and prepare fixtures
+        working-directory: plugin
+        shell: bash
+        env:
+          DSH_PACK_DIR: ${{ runner.temp }}/dsh-compat/packages
+        run: ${{ inputs.build_command }}
+      - name: Check package set, fetch exact host and validate the shipped manifest
+        working-directory: plugin
+        env:
+          DSH_TARGET: ${{ inputs.target }}
+          DSH_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DSH_RUN_DIR: ${{ runner.temp }}/dsh-compat
+        run: node ../gates/scripts/dsh-compat/probe.mjs prepare
+      - name: Run offline with loopback only
+        working-directory: plugin
+        env:
+          DSH_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        # Create the namespace on the ephemeral Linux runner. Drop privileges before
+        # starting Node, with no environment or credentials from the parent job.
+        run: |
+          /usr/bin/sudo -n /usr/bin/unshare --net /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs \
+              /usr/bin/env -i PATH="$3" HOME="$4" DSH_HEAD_SHA="$5" DSH_RUN_DIR="$6" \
+              node ../gates/scripts/dsh-compat/probe.mjs smoke
+          ' sh "$(id -u)" "$(id -g)" "$PATH" "$HOME" "$DSH_HEAD_SHA" "$RUNNER_TEMP/dsh-compat"
+      - name: Summarize compatibility
+        if: always()
+        env:
+          DSH_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DSH_RUN_DIR: ${{ runner.temp }}/dsh-compat
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ -n "$PR_NUMBER" ]]; then
+            # Public plugin repositories. No API token is passed to the checkout.
+            current=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/$PR_NUMBER/head" || true)
+            export DSH_CURRENT_SHA="${current%%[[:space:]]*}"
+          fi
+          node gates/scripts/dsh-compat/probe.mjs summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dsh-compat-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dsh-compat/report.json
+          if-no-files-found: error
+          retention-days: 14
