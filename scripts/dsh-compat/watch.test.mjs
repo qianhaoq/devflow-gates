@@ -535,6 +535,19 @@ test('the isolated smoke step receives the receipt directory and SHA used for pr
     for (const step of probes.slice(1)) assert.equal(step.env[key], probes[0].env[key])
   }
 })
+test('the sample explicitly passes the single environment secret name to the reusable job', () => {
+  const read = (path) => parse(readFileSync(new URL('../../' + path, import.meta.url), 'utf8'))
+  const caller = read('examples/dsh-update.yml').jobs.watch
+  const workflow = read('.github/workflows/dsh-update.yml')
+  assert.equal(caller.with.auto_merge, true)
+  assert.deepEqual(caller.secrets, { DSH_APP_PRIVATE_KEY: '${{ secrets.DSH_APP_PRIVATE_KEY }}' })
+  assert.ok(Object.hasOwn(workflow.on.workflow_call.secrets, 'DSH_APP_PRIVATE_KEY'))
+  assert.equal(caller.environment, undefined)
+  for (const name of ['publish', 'publisher-check']) {
+    assert.equal(workflow.jobs[name].environment, 'dsh-publisher')
+  }
+})
+
 test('no PR caller, broad secret inheritance, write capability for test jobs or branch push code', () => {
   const workflow = parse(
     readFileSync(new URL('../../.github/workflows/dsh-update.yml', import.meta.url), 'utf8'),

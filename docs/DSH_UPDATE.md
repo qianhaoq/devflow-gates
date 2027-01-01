@@ -23,6 +23,8 @@
 ## 谁会批准和合入
 
 1. 四仓的 `dsh-publisher` 环境只允许 `main` 分支，仓库默认令牌保持只读，允许 Actions 创建和批准 PR。Coach、微信和 MangaBabel 的环境保存私有 App `qh-dsh-pr-publisher` 的 `DSH_APP_PRIVATE_KEY`。App 仅安装到这三仓，只申请当前仓库的 PR 读写和必要的元数据读取。dota2.ai 仅通过 `secrets.DSH_PIPELINE_TOKEN` 显式传入已有的 `PIPELINE_TOKEN`。禁止传递整组密钥。
+   - 三仓调用者在 `jobs.watch.secrets` 显式写 `DSH_APP_PRIVATE_KEY: ${{ secrets.DSH_APP_PRIVATE_KEY }}`。即使只有环境级别的密钥也必须传入名字，否则收到空值。不要再建同名仓库密钥。[GitHub 可复用工作流的环境密钥说明](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+   - 网站用 `DSH_PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}` 替换上述映射，仅传这一项。
 2. `publish` 以 Actions 创建分支。仅在候选通过后，由对应 App 或网站已有账号打开可评审 PR。测试、打包和兼容验收作业均不持有发布凭据。`integrate` 使用独立的 `GITHUB_TOKEN`，只运行固定共享版本的代码，绝不检出 PR 或使用开单凭据。Coach、dota2.ai 的通用 Auto Merge 需同时设置 `dedicated_dsh_merge: true`，避免两条路径竞争。
 3. 每次批准与 squash 前核对 npm `latest` 和完整性、仓库及发布者数字 ID、唯一版本 PR、主分支、父提交、机器人提交及 PR 内容。原始主分支运行的作业名保留覆盖 PR 编号、标题、正文、提交和包摘要的指纹。重试还需校验同一运行尝试及其候选和发布结果，已批准时不重复投票。主分支移动、人工改动、撤回批准或证据缺失均停止，须人工复核。不会自动更新分支。
 4. 最多等待约 40 分钟。四仓都要求该提交对应的 PR 工作流通过 `dsh / DSH compatibility`。Coach 还要求四平台和浏览器检查，微信要求两系统与两版本 Node 组合。dota2.ai 保留构建、Secret Scan、E2E、External PR Guard、两项补充评审以及当前提交的独立 Codex 评审和门禁。网站本人 PR 专用的 402 例外不适用于自动适配。

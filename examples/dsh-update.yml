@@ -36,6 +36,10 @@ jobs:
       checks: read
       statuses: read
     uses: qianhaoq/devflow-gates/.github/workflows/dsh-update.yml@main # Pin the reviewed merge SHA in each caller.
+    # Coach, Weixin and MangaBabel store this key only in dsh-publisher.
+    # For dota2.ai replace the mapping with DSH_PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}
+    secrets:
+      DSH_APP_PRIVATE_KEY: ${{ secrets.DSH_APP_PRIVATE_KEY }}
     with:
       auto_merge: true
       verify_publisher: ${{ inputs.verify_publisher || false }}
