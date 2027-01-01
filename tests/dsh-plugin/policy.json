@@ -1,0 +1,7 @@
+{
+  "manifest": "tests/dsh-plugin/package.json",
+  "testDirectory": "tests/dsh-plugin",
+  "baseline": "0.4.0-rc.2",
+  "baselineIntegrity": "sha512-n5YMXGD3N7V6EtogLmrHo7zGZvLMU6NbLnDn5yFBEaZAyGocSGbWIiLa/Yr0mksP9BAbniGJtEMszHIwIQPNyg==",
+  "checks": ["install", "remove"]
+}
