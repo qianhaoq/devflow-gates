@@ -190,6 +190,38 @@ test('an approved baseline cannot be silently rolled back or replaced on the sam
     /bytes changed/,
   )
 })
+test('dota2.ai release command sync is independent of host upgrade discovery and draft publication', async () => {
+  const sync = {
+    ...pr,
+    number: 884,
+    user: { type: 'User', login: 'qianhaoq', id: 12046046 },
+    head: { ...pr.head, repo: { full_name: dota }, ref: 'automation/dsh-command-version' },
+    body: 'Release command sync',
+  }
+  const active = { ...pr, head: { ...pr.head, repo: { full_name: dota } } }
+  const git = { ...empty, openPulls: () => [sync] }
+  const ctx = { ...context, repo: dota }
+  assert.equal(pending([sync], dota, version), null)
+  const current = await decide(fixture(dota), ctx, git, { ...registry, tags: () => ({ latest: old }) })
+  assert.equal(current.action, 'current')
+  assert.deepEqual(outcome({ scan: { outputs: current } }), {})
+  assert.equal((await decide(fixture(dota), ctx, git, registry)).action, 'probe')
+  assert.deepEqual(await publisher(git, { project: fixture(dota) }), { number: 12, review: false })
+  assert.deepEqual(pending([sync, active], dota, version), pending([active], dota, version))
+  assert.equal(pending([sync, active], dota, next).reason, 'upgrade-queued')
+  for (const conflict of [
+    { ...sync, user: { ...sync.user, id: 22 } },
+    { ...sync, user: { ...sync.user, login: 'other' } },
+    { ...sync, user: { ...sync.user, type: 'Bot' } },
+    { ...sync, head: { ...sync.head, ref: 'automation/dsh-command-version-edit' } },
+    { ...sync, head: { ...sync.head, ref: branch(version) } },
+    { ...active, user: { login: 'human' } },
+  ]) {
+    assert.equal(pending([sync, conflict], dota, version).reason, 'branch-conflict')
+  }
+  const wrongRepo = { ...sync, head: { ...sync.head, repo: { full_name: wx } } }
+  assert.equal(pending([wrongRepo], wx, version).reason, 'branch-conflict')
+})
 test('existing draft, manual edit, queued release, failed CI and deliberate close do not spawn another PR', async () => {
   assert.equal(pending([pr], wx, version).action, 'pending')
   assert.equal(pending([pr], wx, next).reason, 'upgrade-queued')
