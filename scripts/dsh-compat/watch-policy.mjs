@@ -176,13 +176,26 @@ export function accepts({ manifest, peers }, version) {
   )
 }
 
+// The owner's plugin release PR updates install commands on one reserved
+// branch. It never owns an automation/dsh-<host-version> upgrade.
+function isCommandSync(pr, repo) {
+  return (
+    repo === 'qianhaoq/dota2.ai' &&
+    pr.head.ref === 'automation/dsh-command-version' &&
+    pr.user?.type === 'User' &&
+    pr.user.login === 'qianhaoq' &&
+    pr.user.id === 12046046
+  )
+}
+
 export function pending(pulls, repo, target) {
   const owned = pulls.filter(
     (pr) =>
       pr.base.ref === 'main' &&
       pr.head.repo?.full_name === repo &&
       pr.head.ref.startsWith('automation/dsh-') &&
-      pr.state === 'open',
+      pr.state === 'open' &&
+      !isCommandSync(pr, repo),
   )
   if (!owned.length) return null
   const [pr] = owned
