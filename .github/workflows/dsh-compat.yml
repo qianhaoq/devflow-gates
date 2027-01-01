@@ -81,15 +81,8 @@ jobs:
         working-directory: plugin
         env:
           DSH_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        # Create the namespace on the ephemeral Linux runner. Drop privileges before
-        # starting Node, with no environment or credentials from the parent job.
-        run: |
-          /usr/bin/sudo -n /usr/bin/unshare --net /bin/sh -ec '
-            /usr/sbin/ip link set lo up
-            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs \
-              /usr/bin/env -i PATH="$3" HOME="$4" DSH_HEAD_SHA="$5" DSH_RUN_DIR="$6" \
-              node ../gates/scripts/dsh-compat/probe.mjs smoke
-          ' sh "$(id -u)" "$(id -g)" "$PATH" "$HOME" "$DSH_HEAD_SHA" "$RUNNER_TEMP/dsh-compat"
+          DSH_RUN_DIR: ${{ runner.temp }}/dsh-compat
+        run: bash ../gates/scripts/dsh-compat/offline.sh ../gates/scripts/dsh-compat/probe.mjs
       - name: Summarize compatibility
         if: always()
         env:

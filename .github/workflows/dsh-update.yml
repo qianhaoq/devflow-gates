@@ -1,0 +1,247 @@
+name: DSH release watcher
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Only latest may create PRs. Other targets are for manual dry runs.
+        type: string
+        default: latest
+      dry_run:
+        description: Do not publish branches, PRs, issues or reusable success markers.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  DSH_CHANNEL: ${{ inputs.target }}
+  DSH_DRY_RUN: ${{ github.event_name != 'schedule' && inputs.dry_run }}
+  DSH_PAUSED: ${{ vars.DSH_UPDATES_PAUSED }}
+
+jobs:
+  scan:
+    if: >-
+      github.ref == 'refs/heads/main' && vars.DSH_UPDATES_PAUSED != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      gates: ${{ steps.gate.outputs.sha }}
+      action: ${{ steps.scan.outputs.action }}
+      version: ${{ steps.scan.outputs.version }}
+      selection: ${{ steps.scan.outputs.selection }}
+      reason: ${{ steps.scan.outputs.reason }}
+      pr: ${{ steps.scan.outputs.pr }}
+    steps:
+      - id: gate
+        env:
+          JOB_METADATA: ${{ toJSON(job) }}
+        run: |
+          sha=$(jq -er '.workflow_sha | select(test("^[a-f0-9]{40}$"))' <<< "$JOB_METADATA")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ steps.gate.outputs.sha }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+      - id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-compat/watch.mjs scan
+
+  current:
+    needs: scan
+    if: contains(fromJSON('["probe","upgrade","replay"]'), needs.scan.outputs.action)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.scan.outputs.gates }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+        with:
+          pnpm: 'true'
+      - uses: actions/setup-go@v6
+        if: github.repository == 'qianhaoq/qh-dsh-dota-coach'
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - id: current
+        env:
+          GH_TOKEN: ${{ github.repository == 'qianhaoq/MangaBabel' && github.token || '' }}
+          DSH_ACTION: ${{ needs.scan.outputs.action }}
+          DSH_SELECTION: ${{ needs.scan.outputs.selection }}
+        run: node gates/scripts/dsh-compat/watch.mjs current
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dsh-current-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dsh-evidence/*/report.json
+          retention-days: 14
+          if-no-files-found: warn
+    outputs:
+      verdict: ${{ steps.current.outputs.verdict }}
+
+  # Recreate the patch from clean main, never from the plugin build job.
+  plan:
+    needs: [scan, current]
+    if: needs.current.outputs.verdict == 'adapt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
+      key: ${{ steps.plan.outputs.key }}
+      status: ${{ steps.plan.outputs.status }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.scan.outputs.gates }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+        with:
+          pnpm: 'true'
+      - id: plan
+        env:
+          DSH_SELECTION: ${{ needs.scan.outputs.selection }}
+        run: node gates/scripts/dsh-compat/watch.mjs plan
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.status == 'ready'
+        with:
+          name: ${{ steps.plan.outputs.key }}
+          path: ${{ runner.temp }}/dsh-plan/plan.json
+          retention-days: 14
+          if-no-files-found: error
+
+  candidate:
+    needs: [scan, plan]
+    if: needs.plan.outputs.status == 'ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      verdict: ${{ steps.candidate.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.scan.outputs.gates }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+        with:
+          pnpm: 'true'
+      - uses: actions/setup-go@v6
+        if: github.repository == 'qianhaoq/qh-dsh-dota-coach'
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.key }}
+          path: ${{ runner.temp }}/dsh-plan
+      - id: candidate
+        env:
+          DSH_DIGEST: ${{ needs.plan.outputs.digest }}
+          DSH_SELECTION: ${{ needs.scan.outputs.selection }}
+        run: node gates/scripts/dsh-compat/watch.mjs candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dsh-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dsh-evidence/*/report.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  publish:
+    needs: [scan, plan, candidate]
+    if: >-
+      github.ref == 'refs/heads/main' && inputs.target == 'latest' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) &&
+      needs.plan.outputs.status == 'ready' && needs.candidate.outputs.verdict != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      number: ${{ steps.publish.outputs.number }}
+      review: ${{ steps.publish.outputs.review }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.scan.outputs.gates }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.key }}
+          path: ${{ runner.temp }}/dsh-plan
+      - id: publish
+        env:
+          DSH_SELECTION: ${{ needs.scan.outputs.selection }}
+          DSH_DIGEST: ${{ needs.plan.outputs.digest }}
+          DSH_VERDICT: ${{ needs.candidate.outputs.verdict }}
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-compat/watch.mjs publish
+
+  notify:
+    needs: [scan, current, plan, candidate, publish]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && vars.DSH_UPDATES_PAUSED != 'true' &&
+      inputs.target == 'latest' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - id: gate
+        env:
+          JOB_METADATA: ${{ toJSON(job) }}
+        run: |
+          sha=$(jq -er '.workflow_sha | select(test("^[a-f0-9]{40}$"))' <<< "$JOB_METADATA")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ steps.gate.outputs.sha }}
+          sparse-checkout: scripts/dsh-compat
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+        with:
+          plugin: 'false'
+      - id: notify
+        env:
+          DSH_JOBS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-compat/watch.mjs notify
+      - uses: actions/upload-artifact@v4
+        if: steps.notify.outputs.receipt != ''
+        with:
+          name: ${{ steps.notify.outputs.receipt }}
+          path: ${{ runner.temp }}/dsh-verified.json
+          retention-days: 90
+          if-no-files-found: error

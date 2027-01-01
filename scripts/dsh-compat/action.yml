@@ -1,0 +1,27 @@
+name: Prepare DSH update tools
+description: Use only from the pinned gate checkout on a fresh hosted runner.
+inputs:
+  plugin:
+    description: Check out the caller's main revision as data or for read-only tests.
+    default: 'true'
+  pnpm:
+    description: Install the lockfile and test toolchain.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24.24.0'
+        package-manager-cache: false
+    - shell: bash
+      run: npm ci --prefix "$GITHUB_ACTION_PATH" --ignore-scripts --no-audit --no-fund
+    - if: inputs.pnpm == 'true'
+      shell: bash
+      run: npm install --global pnpm@11.28.5 --ignore-scripts --no-audit --no-fund
+    - if: inputs.plugin == 'true'
+      uses: actions/checkout@v6
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+        path: plugin

@@ -41,7 +41,10 @@ async function prepare(report) {
   requireCheck(files.length === 1, 'Build must produce exactly one platform archive')
   const file = join(archives, files[0])
   const packed = JSON.parse(execFileSync('tar', ['-xOf', file, 'package/package.json'], { encoding: 'utf8' }))
-  requireCheck(packed.name === src.name && packed.version === src.version && packed.dsh?.bundle?.patch, 'Wrong plugin archive or missing patch declaration')
+  const expectedVersion = env.DSH_RELEASE_VERSION || src.version
+  if (env.DSH_RELEASE_VERSION)
+    requireCheck(digest(file) === env.DSH_RELEASE_SHA256, 'Published package digest mismatch')
+  requireCheck(packed.name === src.name && packed.version === expectedVersion && packed.dsh?.bundle?.patch, 'Wrong plugin archive or missing patch declaration')
   Object.assign(report, {
     plugin: packed.name, pluginVersion: packed.version, archive: files[0], archiveSha256: digest(file),
     baseline: policy.baseline, requiredChecks: policy.checks, requested: env.DSH_TARGET || 'latest',
@@ -56,6 +59,8 @@ async function prepare(report) {
   report.latest = tags.latest
   report.registry = await inspectRegistry(report.sdk.packages, target, policy, (name, version) =>
     metadata(`${name.replace('/', '%2f')}/${version}`), process.versions.node, report.sdk.companionPins)
+  if (env.DSH_EXPECTED_INTEGRITY)
+    requireCheck(report.registry.integrity === env.DSH_EXPECTED_INTEGRITY, 'Registry changed after discovery')
   report.stage = 'host'
   mkdirSync(runtime, { recursive: true })
   writeFileSync(join(runtime, 'package.json'), '{"private":true}')
@@ -78,10 +83,12 @@ function smoke(report) {
   const dir = mkdtempSync(join(root, 'smoke-'))
   const receipt = join(dir, 'passed.json')
   const file = join(archives, report.archive)
+  report.stage = 'inputs'
   requireCheck(report.status === 'prepared' && report.sha === revision() && report.sha === env.DSH_HEAD_SHA,
     'Refusing to execute a different checkout')
   requireCheck(digest(file) === report.archiveSha256 && getVersion() === report.target, 'Smoke inputs have changed')
   const prefix = report.testDirectory ? ['--prefix', report.testDirectory] : []
+  report.stage = 'smoke'
   execFileSync('npm', [...prefix, 'run', 'test:dsh-compat'], {
     stdio: 'inherit', timeout: 600000,
     env: {
@@ -91,6 +98,7 @@ function smoke(report) {
       npm_config_offline: 'true', pnpm_config_offline: 'true',
     },
   })
+  report.stage = 'evidence'
   requireCheck(existsSync(receipt), 'No smoke receipt. A skipped test cannot establish compatibility')
   const evidence = json(receipt)
   validateEvidence(report, evidence, {

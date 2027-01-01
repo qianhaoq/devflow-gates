@@ -1,0 +1,36 @@
+name: DSH update
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: npm latest, baseline, alpha or an exact version. Only latest can open a PR.
+        type: string
+        default: latest
+      dry_run:
+        description: Run checks without writing branches, PRs or issues
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-update-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/main' && vars.DSH_UPDATES_PAUSED != 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      checks: read
+    uses: qianhaoq/devflow-gates/.github/workflows/dsh-update.yml@main # Pin the reviewed merge SHA in each caller.
+    with:
+      target: ${{ inputs.target || 'latest' }}
+      dry_run: ${{ github.event_name != 'schedule' && inputs.dry_run }}
