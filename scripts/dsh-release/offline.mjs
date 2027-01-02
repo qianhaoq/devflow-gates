@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { authorize, checkPublished, coach, lookup } from './policy.mjs'
 import { archives, offlineFiles } from './artifacts.mjs'
 import { verifyLive } from './publish.mjs'
+import { describeFiles, github, reconcileRelease, uploadAsset } from './coach-release.mjs'
 
 const env = process.env
 const { plugin } = authorize(env)
@@ -36,18 +37,9 @@ const notes = [
   `[Build and smoke tests](https://github.com/${coach}/actions/runs/${release.run}/attempts/${release.attempt})`,
 ].join('\n\n')
 console.log(
-  gh(
-    'release',
-    'create',
-    'v' + version,
-    ...files,
-    '--repo',
-    coach,
-    '--target',
-    release.sha,
-    '--title',
-    'DSH Dota Coach v' + version,
-    '--notes',
-    notes,
+  await reconcileRelease(
+    { version, sha: release.sha, notes, files: await describeFiles(files) },
+    github,
+    uploadAsset,
   ),
 )

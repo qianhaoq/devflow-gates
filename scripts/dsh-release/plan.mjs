@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { appendFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { checkTag, github, inspectRelease } from './coach-release.mjs'
 import { project } from '../dsh-compat/watch-policy.mjs'
 import { authorize, coach, decide, lookup, names, targets, checkPublished } from './policy.mjs'
 
@@ -54,10 +55,8 @@ if (isCoach && mode === 'current') {
   if (release.status === 404) assets = true
   else {
     assert(release.ok, 'Could not check the offline release')
-    const data = await release.json()
-    assert.equal(data.target_commitish, current.dshRelease.sha)
-    assert.equal(data.draft, false)
-    assert.equal(data.assets.length, 9, 'Incomplete Coach release')
+    assets = inspectRelease(await release.json(), version, current.dshRelease.sha).incomplete
+    if (!assets) await checkTag(version, current.dshRelease.sha, github)
   }
 }
 const fields = {
