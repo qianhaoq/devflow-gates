@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { authorize, decide, coach, identity, names, targets } from './policy.mjs'
 import { verifyPackage } from './artifacts.mjs'
-import { verifyLive } from './publish.mjs'
+import { verifyLive, waitForPublication, publishInOrder } from './publish.mjs'
+import { createHash } from 'node:crypto'
 import { report } from './alert/report.mjs'
 import { repositories } from '../dsh-compat/repositories.mjs'
 const { parse } = createRequire(new URL('../dsh-compat/package.json', import.meta.url))('yaml')
@@ -151,6 +152,115 @@ test('registry bytes and release metadata must converge before continuing', asyn
   )
   await assert.rejects(check(() => ({ ...meta, dshRelease: { ...stamp, run: '321' } })))
 })
+test('a failed native download stops the main upload and every upload runs only once', async () => {
+  const list = [...plan.platforms, meta]
+  const attempts = []
+  const ready = []
+  const upload = ({ name: pkg }) => {
+    if (pkg === name) assert.deepEqual(ready, names(name))
+    attempts.push(pkg)
+  }
+  await assert.rejects(
+    publishInOrder(list, name, upload, async ({ name: key }) => {
+      if (key.endsWith('darwin-arm64')) throw new Error('archive unavailable')
+    }),
+    /archive unavailable/,
+  )
+  assert.deepEqual(attempts, names(name))
+  attempts.length = 0
+  await publishInOrder(list, name, upload, async ({ name: key }) => {
+    await Promise.resolve()
+    ready.push(key)
+  })
+  assert.deepEqual(attempts, [...names(name), name])
+  assert.deepEqual(ready, attempts)
+  await assert.rejects(publishInOrder([meta, ...plan.platforms], name, upload, async () => {}))
+  await assert.rejects(publishInOrder([meta, meta], name, upload, async () => {}))
+  const single = []
+  await publishInOrder(
+    [meta],
+    name,
+    () => single.push('upload'),
+    () => single.push('check'),
+  )
+  assert.deepEqual(single, ['upload', 'check'])
+})
+
+function publication() {
+  const bytes = 'tested archive'
+  const tarball = 'https://registry.npmjs.org/' + name + '/-/dsh-dota-coach-' + version + '.tgz'
+  const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64')
+  const response = { ...meta, dist: { tarball, integrity } }
+  const state = { elapsed: 0, reads: [], downloads: 0 }
+  const run = (overrides) =>
+    waitForPublication({ name, version, integrity }, coach, stamp, {
+      now: () => state.elapsed,
+      pause: (ms) => {
+        state.elapsed += ms
+      },
+      get: async () => response,
+      download: async () => new Response(bytes),
+      ...overrides,
+    })
+  return { run, state, bytes, response }
+}
+
+test('delayed npm tag, exact version and tarball can settle after more than six minutes', async () => {
+  const { run, state, bytes, response } = publication()
+  await run({
+    get(key, tag) {
+      assert.equal(key, name)
+      state.reads.push(tag)
+      if (state.elapsed < 30_000)
+        throw Object.assign(new Error('HTTP 503'), { transientRegistryFailure: true })
+      if (state.elapsed < 360_000) return { ...response, version: '0.6.8' }
+      if (tag === version && state.elapsed < 390_000) return null
+      return response
+    },
+    download(url, options) {
+      assert.equal(url, response.dist.tarball)
+      assert.equal(options.redirect, 'error')
+      state.downloads++
+      if (state.downloads === 1) return new Response('not replicated', { status: 404 })
+      if (state.downloads === 2) throw Object.assign(new Error('reset'), { cause: { code: 'ECONNRESET' } })
+      return new Response(bytes)
+    },
+  })
+  assert.equal(state.elapsed, 420_000)
+  assert.equal(state.downloads, 3)
+  assert.deepEqual(state.reads.slice(-2), ['latest', version])
+})
+
+test('never accept wrong bytes, foreign URLs, metadata drift, or permanent download errors', async () => {
+  const { run, state, response } = publication()
+  await assert.rejects(run({ download: async () => new Response('wrong bytes') }), /Downloaded bytes/)
+  await assert.rejects(run({ download: async () => new Response('no', { status: 403 }) }), /HTTP 403/)
+  await assert.rejects(
+    run({
+      get: async () => ({
+        ...response,
+        dist: { ...response.dist, tarball: response.dist.tarball + '?redirect=true' },
+      }),
+    }),
+  )
+  await assert.rejects(
+    run({
+      get: async (_, tag) =>
+        tag === 'latest' ? response : { ...response, dshRelease: { ...stamp, run: '456' } },
+    }),
+  )
+  await assert.rejects(
+    run({ get: async (_, tag) => (tag === 'latest' ? response : { ...response, version: '0.6.8' }) }),
+  )
+  assert.equal(state.elapsed, 0)
+})
+
+test('propagation retries are bounded even if a tag never advances', async () => {
+  const { run, state } = publication()
+  await assert.rejects(run({ get: async () => null }), /did not converge/)
+  assert.equal(state.elapsed, 900_000)
+})
+
 test('notify owner once, ignore forgeries, close only the bot release issue', async () => {
   const writes = []
   const issues = []

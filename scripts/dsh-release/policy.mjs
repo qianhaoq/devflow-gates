@@ -125,7 +125,15 @@ export async function lookup(name, version = 'latest') {
     headers: { 'cache-control': 'no-cache' },
     signal: AbortSignal.timeout(30000),
   })
-  if (response.status === 404) return null
+  if (!response.ok) {
+    await response.body?.cancel()
+    if (response.status === 404) return null
+    if ([408, 429].includes(response.status) || response.status >= 500) {
+      throw Object.assign(new Error('npm metadata HTTP ' + response.status + ' for ' + name), {
+        transientRegistryFailure: true,
+      })
+    }
+  }
   assert(response.ok, `npm ${name}@${version}: HTTP ${response.status}`)
   return response.json()
 }

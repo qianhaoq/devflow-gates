@@ -135,7 +135,7 @@ jobs:
       needs.plan.outputs.mode == 'build' && needs.build.result == 'success'
     environment: dsh-npm
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
