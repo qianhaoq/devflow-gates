@@ -35,6 +35,7 @@ env:
   DSH_CHANNEL: ${{ inputs.target }}
   DSH_DRY_RUN: ${{ github.event_name != 'schedule' && inputs.dry_run }}
   DSH_PAUSED: ${{ vars.DSH_UPDATES_PAUSED }}
+  DSH_NPM_ENABLED: ${{ vars.DSH_NPM_ENABLED }}
 
 jobs:
   scan:

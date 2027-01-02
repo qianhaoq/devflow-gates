@@ -71,6 +71,11 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
 
+      - name: Check DSH release authorization, artifacts and incident handling
+        run: |
+          shellcheck scripts/dsh-release/build.sh
+          node --test scripts/dsh-release/*.test.mjs
+
       - name: Reject workflow self-listeners
         run: |
           python3 scripts/check-no-self-listen.py

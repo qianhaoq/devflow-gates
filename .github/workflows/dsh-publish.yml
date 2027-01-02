@@ -1,0 +1,248 @@
+name: DSH registry delivery
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Build and inspect immutable artifacts without publishing or notifying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  DSH_DRY_RUN: ${{ inputs.dry_run }}
+  DSH_ENABLED: ${{ vars.DSH_NPM_ENABLED }}
+  DSH_PAUSED: ${{ vars.DSH_UPDATES_PAUSED }}
+  DSH_TELEMETRY_DISABLED: '1'
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      gates: ${{ steps.gate.outputs.sha }}
+      mode: ${{ steps.plan.outputs.mode }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      host: ${{ steps.plan.outputs.host }}
+      integrity: ${{ steps.plan.outputs.integrity }}
+      version: ${{ steps.plan.outputs.version }}
+      assets: ${{ steps.plan.outputs.assets }}
+      run: ${{ steps.plan.outputs.run }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+    steps:
+      - id: gate
+        env:
+          JOB_METADATA: ${{ toJSON(job) }}
+        run: |
+          sha=$(jq -er '.workflow_sha | select(test("^[a-f0-9]{40}$"))' <<< "$JOB_METADATA")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ steps.gate.outputs.sha }}
+          sparse-checkout: |
+            scripts/dsh-compat
+            scripts/dsh-release
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-release/plan.mjs
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.mode == 'build'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DSH_PLUGIN_VERSION: ${{ needs.plan.outputs.version }}
+      DSH_HOST: ${{ needs.plan.outputs.host }}
+      DSH_INTEGRITY: ${{ needs.plan.outputs.integrity }}
+      DSH_PLATFORM: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.plan.outputs.gates }}
+          sparse-checkout: |
+            scripts/dsh-compat
+            scripts/dsh-release
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-compat
+        with:
+          pnpm: 'true'
+      - uses: actions/setup-go@v6
+        if: github.repository == 'qianhaoq/qh-dsh-dota-coach'
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Test, pack and install on the real DSH host
+        shell: bash
+        run: bash gates/scripts/dsh-release/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-delivery-${{ github.run_attempt }}-${{ matrix.target }}
+          path: out/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  rehearse:
+    needs: [plan, build]
+    if: inputs.dry_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      DSH_PLUGIN_VERSION: ${{ needs.plan.outputs.version }}
+      DSH_HOST: ${{ needs.plan.outputs.host }}
+      DSH_INTEGRITY: ${{ needs.plan.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.plan.outputs.gates }}
+          sparse-checkout: |
+            scripts/dsh-compat
+            scripts/dsh-release
+          persist-credentials: false
+          path: gates
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: dsh-delivery-${{ github.run_attempt }}-*
+          path: incoming
+          merge-multiple: true
+      - run: node gates/scripts/dsh-release/publish.mjs
+
+  # No product checkout, credentials, lifecycle hooks, or installation of
+  # dependencies here. npm trust is scoped to dsh-publish.yml and dsh-npm.
+  publish:
+    needs: [plan, build]
+    if: >-
+      !inputs.dry_run && github.ref == 'refs/heads/main' &&
+      vars.DSH_NPM_ENABLED == 'true' && vars.DSH_UPDATES_PAUSED != 'true' &&
+      needs.plan.outputs.mode == 'build' && needs.build.result == 'success'
+    environment: dsh-npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DSH_PLUGIN_VERSION: ${{ needs.plan.outputs.version }}
+      DSH_HOST: ${{ needs.plan.outputs.host }}
+      DSH_INTEGRITY: ${{ needs.plan.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.plan.outputs.gates }}
+          sparse-checkout: |
+            scripts/dsh-compat
+            scripts/dsh-release
+          persist-credentials: false
+          path: gates
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: dsh-delivery-${{ github.run_attempt }}-*
+          path: incoming
+          merge-multiple: true
+      - name: Publish the verified tarballs via npm trusted publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-release/publish.mjs
+
+  offline:
+    needs: [plan, publish]
+    if: >-
+      !cancelled() && !inputs.dry_run && needs.plan.result == 'success' &&
+      github.repository == 'qianhaoq/qh-dsh-dota-coach' &&
+      vars.DSH_NPM_ENABLED == 'true' && vars.DSH_UPDATES_PAUSED != 'true' &&
+      (needs.publish.result == 'success' || needs.plan.outputs.assets == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      DSH_PLUGIN_VERSION: ${{ needs.plan.outputs.version }}
+      DSH_HOST: ${{ needs.plan.outputs.host }}
+      DSH_INTEGRITY: ${{ needs.plan.outputs.integrity }}
+      SOURCE_RUN: ${{ needs.plan.outputs.run }}
+      SOURCE_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ needs.plan.outputs.gates }}
+          sparse-checkout: |
+            scripts/dsh-compat
+            scripts/dsh-release
+          persist-credentials: false
+          path: gates
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.run }}
+          pattern: dsh-delivery-${{ needs.plan.outputs.attempt }}-*
+          path: incoming
+          merge-multiple: true
+      - name: Match the npm bytes and release the four original offline archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node gates/scripts/dsh-release/offline.mjs
+
+  incident:
+    needs: [plan, build, publish, offline]
+    if: >-
+      always() && !inputs.dry_run && github.ref == 'refs/heads/main' &&
+      vars.DSH_NPM_ENABLED == 'true' && vars.DSH_UPDATES_PAUSED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - id: gate
+        env:
+          JOB_METADATA: ${{ toJSON(job) }}
+        run: |
+          sha=$(jq -er '.workflow_sha | select(test("^[a-f0-9]{40}$"))' <<< "$JOB_METADATA")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: qianhaoq/devflow-gates
+          ref: ${{ steps.gate.outputs.sha }}
+          sparse-checkout: |
+            scripts/dsh-compat
+            scripts/dsh-release
+          persist-credentials: false
+          path: gates
+      - uses: ./gates/scripts/dsh-release/alert
+        with:
+          result: >-
+            ${{ needs.plan.result == 'success' &&
+                (needs.plan.outputs.mode == 'current' ||
+                 (needs.build.result == 'success' && needs.publish.result == 'success')) &&
+                (github.repository != 'qianhaoq/qh-dsh-dota-coach' ||
+                 (needs.plan.outputs.mode == 'current' && needs.plan.outputs.assets == 'false') ||
+                 needs.offline.result == 'success') && 'success' || 'failure' }}

@@ -1,0 +1,14 @@
+name: Report a DSH release incident
+description: Notify only the repository owner, once per open incident. No checkout or product code.
+inputs:
+  result:
+    required: true
+    description: success, failure or cancelled
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_RESULT: ${{ inputs.result }}
+      run: node "$GITHUB_ACTION_PATH/report.mjs"

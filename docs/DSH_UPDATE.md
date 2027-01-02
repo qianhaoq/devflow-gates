@@ -1,6 +1,6 @@
 # DSH 新版检查、自动适配与合入
 
-[调用示例](../examples/dsh-update.yml) 每六小时在默认分支检查一次 `@deepseek-ai/dsh` 的 npm `latest`。四个调用者分别固定引用已合入的共享工作流提交。PR 继续使用[只读安装验收](DSH_COMPAT.md)。本工作流仅在默认分支定时或手动运行。调用者显式开启 `auto_merge: true` 后，才会自动批准并合入通过全部验证的适配 PR。默认只建草稿。插件发布继续由各仓原有发布机制负责。
+[调用示例](../examples/dsh-update.yml) 每六小时在默认分支检查一次 `@deepseek-ai/dsh` 的 npm `latest`。四个调用者分别固定引用已合入的共享工作流提交。PR 继续使用[只读安装验收](DSH_COMPAT.md)。本工作流仅在默认分支定时或手动运行。调用者显式开启 `auto_merge: true` 后，才会自动批准并合入通过全部验证的适配 PR。默认只建草稿。合入后的分发见[插件发布和恢复](DSH_PUBLISH.md)。
 
 ## 各仓的行为
 
@@ -9,7 +9,7 @@
 | qh-dsh-dota-coach | 默认分支生成的 Linux 平台包 | 同步根和插件清单、精确 SDK、Cordis、Schemastery、overrides、原有 subprocess-local 精确构建许可、锁文件、学习入口和当前文档 |
 | qh-dsh-weixin | 默认分支生成的插件包和目录 | 同步精确宿主、SDK、配套库、锁文件和当前文档，使用模拟消息验证 |
 | dota2.ai | npm 上已发布的最新插件，按完整性摘要核验 | 更新兼容验证目标。声明拒绝时，仅给交付清单及相应 peers 追加该精确版本。推荐安装版本及发布策略仍由维护者另行决定 |
-| MangaBabel | 最新 GitHub Release 的插件 tgz，核验资产摘要 | 同步开发 SDK、验证目标及指引。必要时在原有范围上追加该精确版本 |
+| MangaBabel | 启用独立发布后校验 npm 插件及其 SHA-512，切换前校验桌面版 GitHub Release 附件 | 同步开发 SDK、验证目标及指引。必要时在原有范围上追加该精确版本 |
 
 - 同版本核对基线完整性。`latest` 可为正式版或 RC。自动路径拒绝 alpha、stage、标签倒退和基线摘要变化。核对 npm 包名、版本、Node 要求、Cordis 和 Schemastery 实际安装版本。缺包或约束不相容时停止并通知。
 - 有明确范围的产品先用新 CLI 验收已交付包。通过后只保留报告。失败时用同一归档对照已知宿主并重试新宿主。仅新宿主持续失败或已有声明明确排除新宿主时才准备补丁。安装失败、下载故障、缺失的基线或隔离条件不算成功。
