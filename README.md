@@ -38,6 +38,7 @@ uses: qianhaoq/devflow-gates/.github/workflows/<工作流文件>.yml@main
 | `examples/auto-merge.yml` | `auto-merge` | `auto-merge / Auto Merge` |
 | `examples/smoke.yml` | `smoke` | `smoke / Post-deploy Smoke` |
 | [`examples/dsh-update.yml`](examples/dsh-update.yml) | `watch` | [DSH 版本检查、自动适配与合入、异常通知](docs/DSH_UPDATE.md)（限四个已接入仓库） |
+| [`.github/workflows/dsh-publish.yml`](.github/workflows/dsh-publish.yml) | `delivery` | [DSH 适配合入后发布、校验与故障恢复](docs/DSH_PUBLISH.md)（Coach、微信、MangaBabel） |
 | [`examples/dsh-compat.yml`](examples/dsh-compat.yml) | `dsh` | `dsh / DSH compatibility`（[只读插件验证及接入约定](docs/DSH_COMPAT.md)） |
 | `examples/acceptance.yml` | `acceptance` | `acceptance / Acceptance Gate`（另有辅助检查 `Acceptance Config` / `Acceptance Measure`；M1 仅观察，**不要**加入分支保护） |
 

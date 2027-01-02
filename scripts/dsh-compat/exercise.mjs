@@ -38,7 +38,10 @@ function built(folder) {
 export async function shipped(project, folder) {
   const { profile, repo } = project
   let data, version
-  if (profile.published === 'npm') {
+  // MangaBabel switches once the independent plugin is bootstrapped. Do
+  // not turn a registry outage into a fallback to an older desktop bundle.
+  if (profile.published === 'npm' ||
+      (profile.published === 'release' && process.env.DSH_NPM_ENABLED === 'true')) {
     const p = await registry.version(profile.plugin, 'latest')
     requireCheck(
       p.name === profile.plugin &&
