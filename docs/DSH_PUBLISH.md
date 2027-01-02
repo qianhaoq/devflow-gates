@@ -23,4 +23,4 @@
 2. 在 main 预演，核对本次运行、提交、全部平台、主包和 SHA-512。首次由 npm 所有者直接发布已验收的 tarball，使用 `npm publish ./file.tgz --access public --ignore-scripts`，先平台包后主包。禁止把用户 token 复制到仓库。
 3. 每个包用 [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) 绑定调用方。执行 `npm trust github <package> --repo qianhaoq/<repository> --file dsh-publish.yml --environment dsh-npm --allow-publish --yes`，使用 `npm trust list <package>` 复核。确认 npm latest 与预演包一致后设置 `DSH_NPM_ENABLED=true`，正式运行一次。MangaBabel 从此用独立 npm 包做已发布兼容性基准。
 4. 异常在对应仓库创建带运行链接的 Issue，提及 @qianhaoq。同一未恢复故障不重复开单，正式检查恢复后仅关闭机器人创建的专用 Issue。先看失败步骤，再从 main **新开**正式运行。不要复用旧运行中某一部分的产物，也不要重新打已存在的版本。
-5. 若平台包只发布了一部分，新计划会跳过已占用的版本。若 npm 已发布但离线包缺失，使用 npm `dshRelease` 对应工作流的原始产物，重新核对四个平台的 npm 摘要后补发。构建产物保留 30 天，身份、摘要或来源不明时停止并告警。
+5. 若平台包只发布了一部分，新计划会跳过已占用的版本。若 npm 已发布但离线包缺失，使用 npm `dshRelease` 对应工作流的原始产物，重新核对四个平台和主包的 npm 摘要后补发。上传中断时，核对标签、构建提交、机器人身份和已有文件摘要，只补缺失项，九个文件核对通过后再发布草稿。仅清理 GitHub 上由机器人留下且复查仍为空的 [starter 占位项](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)。已上传内容不覆盖，提交、文件或身份不匹配时停止并告警。构建产物保留 30 天，身份、摘要或来源不明时停止并告警。
